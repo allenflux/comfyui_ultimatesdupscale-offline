@@ -1,16 +1,19 @@
 # ComfyUI Node for Ultimate SD Upscale by Coyote-A: https://github.com/Coyote-A/ultimate-upscale-for-automatic1111
 
 import logging
+import math
 from contextlib import contextmanager
-import torch
+from threading import Lock
 import comfy
+from ._offline_memory import check_allocation
 from .usdu_patch import usdu
-from .usdu_utils import tensor_to_pil, pil_to_tensor
+from .usdu_utils import pil_bytes, pil_tensor_batch, tensor_to_pil
 from .modules.processing import StableDiffusionProcessing
 from .modules import shared
 from .modules.upscaler import UpscalerData
 
 logger = logging.getLogger(__name__)
+_batch_lock = Lock()
 
 
 @contextmanager
@@ -127,51 +130,48 @@ class UltimateSDUpscale:
                 custom_sampler=None, custom_sigmas=None):
         redraw_mode = MODES[mode_type]
         seam_fix_mode = SEAM_FIX_MODES[seam_fix_mode]
+        if image.ndim != 4 or any(dimension == 0 for dimension in image.shape):
+            raise ValueError("Ultimate SD Upscale requires a nonempty image batch.")
+        if not math.isfinite(upscale_by) or upscale_by <= 0 or min(tile_width, tile_height, batch_size) <= 0:
+            raise ValueError("Ultimate SD Upscale requires positive scale, tile dimensions, and batch size.")
+        if batch_size > 1 and not force_uniform_tiles:
+            raise ValueError("A tile batch greater than 1 requires uniform tile dimensions.")
 
-        #
-        # Set up A1111 patches
-        #
+        with _batch_lock:
+            sdprocessing = None
+            try:
+                size = image.shape[2], image.shape[1]
+                check_allocation(len(image) * pil_bytes(size), "cpu", "Ultimate SD Upscale prepare image batch")
+                shared.sd_upscalers[0] = UpscalerData()
+                shared.actual_upscaler = upscale_model
+                shared.batch = [tensor_to_pil(image, i) for i in range(len(image))]
+                shared.batch_as_tensor = image
 
-        # Upscaler
-        # An object that the script works with
-        shared.sd_upscalers[0] = UpscalerData()
-        # Where the actual upscaler is stored, will be used when the script upscales using the Upscaler in UpscalerData
-        shared.actual_upscaler = upscale_model
-
-        # Set the batch of images
-        shared.batch = [tensor_to_pil(image, i) for i in range(len(image))]
-        shared.batch_as_tensor = image
-
-        logger.debug("UltimateSDUpscale.upscale() using batch_size=%s", batch_size)
-        assert batch_size == 1 or force_uniform_tiles, "batch_size greater than 1 requires force_uniform_tiles to be True; all tiles in the batch must be the same size."
-
-        # Processing
-        sdprocessing = StableDiffusionProcessing(
-            shared.batch[0], model, positive, negative, vae,
-            seed, steps, cfg, sampler_name, scheduler, denoise, upscale_by, force_uniform_tiles, tiled_decode,
-            tile_width, tile_height, redraw_mode, seam_fix_mode,
-            custom_sampler, custom_sigmas, batch_size,
-        )
-        logger.debug("StableDiffusionProcessing created with batch_size=%s", sdprocessing.batch_size)
-
-        # Suppress logging to prevent duplicate tqdm progress bars
-        with suppress_logging():
-            #
-            # Running the script
-            #
-            script = usdu.Script()
-            processed = script.run(p=sdprocessing, _=None, tile_width=tile_width, tile_height=tile_height,
-                               mask_blur=mask_blur, padding=tile_padding, seams_fix_width=seam_fix_width,
-                               seams_fix_denoise=seam_fix_denoise, seams_fix_padding=seam_fix_padding,
-                               upscaler_index=0, save_upscaled_image=False, redraw_mode=redraw_mode,
-                               save_seams_fix_image=False, seams_fix_mask_blur=seam_fix_mask_blur,
-                               seams_fix_type=seam_fix_mode, target_size_type=2,
-                               custom_width=None, custom_height=None, custom_scale=upscale_by)
-
-        # Return the resulting images
-        images = [pil_to_tensor(img) for img in shared.batch]
-        tensor = torch.cat(images, dim=0)
-        return (tensor,)
+                sdprocessing = StableDiffusionProcessing(
+                    shared.batch[0], model, positive, negative, vae,
+                    seed, steps, cfg, sampler_name, scheduler, denoise, upscale_by, force_uniform_tiles, tiled_decode,
+                    tile_width, tile_height, redraw_mode, seam_fix_mode,
+                    custom_sampler, custom_sigmas, batch_size,
+                )
+                # Prevent duplicate tqdm progress bars while the vendor script runs.
+                with suppress_logging():
+                    usdu.Script().run(
+                        p=sdprocessing, _=None, tile_width=tile_width, tile_height=tile_height,
+                        mask_blur=mask_blur, padding=tile_padding, seams_fix_width=seam_fix_width,
+                        seams_fix_denoise=seam_fix_denoise, seams_fix_padding=seam_fix_padding,
+                        upscaler_index=0, save_upscaled_image=False, redraw_mode=redraw_mode,
+                        save_seams_fix_image=False, seams_fix_mask_blur=seam_fix_mask_blur,
+                        seams_fix_type=seam_fix_mode, target_size_type=2,
+                        custom_width=None, custom_height=None, custom_scale=upscale_by,
+                    )
+                return (pil_tensor_batch(shared.batch, "assemble output batch"),)
+            finally:
+                shared.batch = []
+                shared.batch_as_tensor = None
+                shared.actual_upscaler = None
+                shared.sd_upscalers[0] = None
+                if sdprocessing is not None:
+                    sdprocessing.close()
 
 class UltimateSDUpscaleNoUpscale(UltimateSDUpscale):
     @classmethod

@@ -1,10 +1,10 @@
 from PIL import Image, ImageFilter
 import logging
-import torch
 import math
 from nodes import common_ksampler, VAEEncode, VAEDecode, VAEDecodeTiled
 from comfy_extras.nodes_custom_sampler import SamplerCustom
-from ..usdu_utils import pil_to_tensor, tensor_to_pil, get_crop_region, expand_crop, crop_cond
+from .._offline_memory import check_allocation
+from ..usdu_utils import pil_bytes, pil_tensor_batch, resize_image, tensor_to_pil, get_crop_region, expand_crop, crop_cond
 from . import shared
 from tqdm import tqdm
 import comfy.utils as comfy_utils
@@ -59,6 +59,7 @@ class StableDiffusionProcessing:
     ):
         # Variables used by the USDU script
         self.init_images = [init_img]
+        check_allocation(pil_bytes(init_img.size, "L"), "cpu", "Ultimate SD Upscale allocate placeholder mask")
         self.image_mask = Image.new('L', init_img.size, 0)  # Placeholder mask
         self.mask_blur = 0
         self.inpaint_full_res_padding = 0
@@ -110,10 +111,9 @@ class StableDiffusionProcessing:
                 config = json.load(f)
 
         # Progress bar for the entire process instead of per tile
-        self.progress_bar_enabled = False
-        if comfy_utils.PROGRESS_BAR_ENABLED:
-            self.progress_bar_enabled = True
-            comfy_utils.PROGRESS_BAR_ENABLED = config.get('per_tile_progress', True)
+        self.progress_bar_enabled = comfy_utils.PROGRESS_BAR_ENABLED
+        self.pbar: Optional[tqdm] = None
+        if self.progress_bar_enabled:
             self.tiles = 0
             if redraw_mode.value != USDUMode.NONE.value:
                 self.tiles += self.rows * self.cols
@@ -123,13 +123,12 @@ class StableDiffusionProcessing:
                 self.tiles += (self.rows - 1) * self.cols + (self.cols - 1) * self.rows
             elif seam_fix_mode.value == USDUSFMode.HALF_TILE_PLUS_INTERSECTIONS.value:
                 self.tiles += (self.rows - 1) * self.cols + (self.cols - 1) * self.rows + (self.rows - 1) * (self.cols - 1)
-            self.pbar: Optional[tqdm] = None
-            # self.pbar = tqdm(total=self.tiles, desc='USDU') # Creating the pbar here will cause an empty progress bar to be displayed
+            comfy_utils.PROGRESS_BAR_ENABLED = config.get('per_tile_progress', True)
 
-    def __del__(self):
-        # Undo changes to progress bar flag when node is done or cancelled
-        if self.progress_bar_enabled:
-            comfy_utils.PROGRESS_BAR_ENABLED = True
+    def close(self):
+        comfy_utils.PROGRESS_BAR_ENABLED = self.progress_bar_enabled
+        if self.pbar is not None:
+            self.pbar.close()
     
 class Processed:
 
@@ -183,6 +182,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         p.pbar = tqdm(total=p.tiles, desc='USDU', unit='tile')
 
     # Setup
+    check_allocation(pil_bytes(p.image_mask.size, "L"), "cpu", "Ultimate SD Upscale copy tile mask")
     image_mask = p.image_mask.convert('L')
     init_image = p.init_images[0]
 
@@ -216,9 +216,13 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
     # Blur the mask
     if p.mask_blur > 0:
+        check_allocation(2 * pil_bytes(image_mask.size, "L"), "cpu", "Ultimate SD Upscale blur tile mask")
         image_mask = image_mask.filter(ImageFilter.GaussianBlur(p.mask_blur))
 
     # Crop the images to get the tiles that will be used for generation
+    left, top, right, bottom = crop_region
+    check_allocation(len(shared.batch) * pil_bytes((right - left, bottom - top)),
+                     "cpu", "Ultimate SD Upscale crop tile batch")
     tiles = [img.crop(crop_region) for img in shared.batch]
 
     # Assume the same size for all images in the batch
@@ -227,15 +231,16 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     # Resize if necessary
     for i, tile in enumerate(tiles):
         if tile.size != tile_size:
-            tiles[i] = tile.resize(tile_size, Image.Resampling.LANCZOS)
+            tiles[i] = resize_image(tile, tile_size, Image.Resampling.LANCZOS, "resize input tile")
 
     # Crop conditioning
     positive_cropped = crop_cond(p.positive, crop_region, p.init_size, init_image.size, tile_size)
     negative_cropped = crop_cond(p.negative, crop_region, p.init_size, init_image.size, tile_size)
 
     # Encode the image
-    batched_tiles = torch.cat([pil_to_tensor(tile) for tile in tiles], dim=0)
+    batched_tiles = pil_tensor_batch(tiles, "assemble VAE input batch")
     (latent,) = p.vae_encoder.encode(p.vae, batched_tiles)
+    del batched_tiles, tiles
 
     with crop_model_cond(p.model, crop_region, p.init_size, init_image.size, tile_size) as model:
         # Generate samples
@@ -254,16 +259,20 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         (decoded,) = p.vae_decoder_tiled.decode(p.vae, samples, 512)  # Default tile size is 512
 
     # Convert the sample to a PIL image
+    check_allocation(len(decoded) * pil_bytes((decoded.shape[2], decoded.shape[1])),
+                     "cpu", "Ultimate SD Upscale convert decoded tiles")
     tiles_sampled = [tensor_to_pil(decoded, i) for i in range(len(decoded))]
+    del decoded
 
     for i, tile_sampled in enumerate(tiles_sampled):
         init_image = shared.batch[i]
 
         # Resize back to the original size
         if tile_sampled.size != initial_tile_size:
-            tile_sampled = tile_sampled.resize(initial_tile_size, Image.Resampling.LANCZOS)
+            tile_sampled = resize_image(tile_sampled, initial_tile_size, Image.Resampling.LANCZOS, "resize decoded tile")
 
         # Put the tile into position
+        check_allocation(4 * pil_bytes(init_image.size), "cpu", "Ultimate SD Upscale composite tile")
         image_tile_only = Image.new('RGBA', init_image.size)
         image_tile_only.paste(tile_sampled, crop_region[:2])
 

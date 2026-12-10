@@ -1,12 +1,13 @@
 [project]
 name = "comfyui_ultimatesdupscale-offline"
 description = "ComfyUI nodes for the Ultimate Stable Diffusion Upscale script by Coyote-A."
-version = "1.7.2"
+version = "1.7.3"
 license = { file = "LICENSE" }
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/ssitu/ComfyUI_UltimateSDUpscale"
+Repository = "https://github.com/allenflux/comfyui_ultimatesdupscale-offline"
+Upstream = "https://github.com/ssitu/ComfyUI_UltimateSDUpscale"
 #  Used by Comfy Registry https://comfyregistry.org
 
 [tool.comfy]

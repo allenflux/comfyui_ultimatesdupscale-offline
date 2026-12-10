@@ -1,8 +1,7 @@
 from contextlib import contextmanager
 import logging
-import torch
 
-from .usdu_utils import resize_region
+from .usdu_utils import guarded_cat, resize_region
 
 
 logger = logging.getLogger(__name__)
@@ -27,29 +26,22 @@ def crop_model_cond(
         "patches", {}
     )
     applied_croppers = {}
-    for module, module_patches in patches.items():
-        for patch in module_patches:
-            logger.debug(
-                f"Processing patch {type(patch).__name__} in module {module} with id {id(patch)}"
-            )
-            if id(patch) in applied_croppers:
-                # Avoid cropping the same patch multiple times if it appears in multiple modules
-                logger.debug(
-                    f"Skipping patch with id {id(patch)} as it has already been processed"
-                )
-                continue
-            if type(patch).__name__ in ("DiffSynthCnetPatch", "ZImageControlPatch"):
-                cropper = ModelPatchCropper(patch).crop(
-                    crop_regions, canvas_size, latent_crop
-                )
-                applied_croppers[id(patch)] = cropper
     try:
+        for module, module_patches in patches.items():
+            for patch in module_patches:
+                logger.debug("Processing patch %s in module %s", type(patch).__name__, module)
+                if id(patch) in applied_croppers:
+                    continue
+                if type(patch).__name__ in ("DiffSynthCnetPatch", "ZImageControlPatch"):
+                    cropper = ModelPatchCropper(patch)
+                    applied_croppers[id(patch)] = cropper
+                    cropper.crop(crop_regions, canvas_size, latent_crop)
         yield patched_model
     finally:
         # Restore original model
         for patch_id, cropper in applied_croppers.items():
             logger.debug(f"Restoring patch with id {patch_id}")
-            del cropper
+            cropper.restore()
 
 
 class ModelPatchCropper:
@@ -60,11 +52,6 @@ class ModelPatchCropper:
 
     def __init__(self, patch):
         self.patch = patch
-        self.original_state = {
-            "image": patch.image.clone(),
-            "encoded_image": patch.encoded_image.clone(),
-            "encoded_image_size": patch.encoded_image_size,
-        }
         self.patch_class = type(patch).__name__
         required_attrs = (
             "image",
@@ -78,12 +65,14 @@ class ModelPatchCropper:
         assert not missing_attrs, (
             f"{self.patch_class} is missing required attributes: {', '.join(missing_attrs)}"
         )
+        # The crop builds new tensors and rebinds patch fields. Keep the original
+        # objects for restoration, avoiding full-size GPU copies.
+        self.original_state = vars(patch).copy()
 
-    def __del__(self):
-        # Ensure original state is restored when the object is deleted
-        self.patch.image = self.original_state["image"]
-        self.patch.encoded_image = self.original_state["encoded_image"]
-        self.patch.encoded_image_size = self.original_state["encoded_image_size"]
+    def restore(self):
+        state = vars(self.patch)
+        state.clear()
+        state.update(self.original_state)
 
     def crop(self, crop_regions, canvas_size, latent_crop=True):
         """
@@ -121,7 +110,7 @@ class ModelPatchCropper:
 
         # Concatenate all cropped images along the batch dimension
 
-        concatenated_image = torch.cat(cropped_images, dim=0)
+        concatenated_image = guarded_cat(cropped_images, "assemble model patch images")
         logger.debug(
             f"Cropped {patch_class} image from {patch.image.shape} to {concatenated_image.shape}"
         )
@@ -150,18 +139,21 @@ class ModelPatchCropper:
 
             # Concatenate all cropped latents along the batch dimension
             # and update the patch with cropped latent
-            patch.encoded_image = torch.cat(cropped_latents, dim=0)
+            patch.encoded_image = guarded_cat(cropped_latents, "assemble model patch latents")
         else:
             # Re-encode the cropped image by calling __init__
             # This will encode the cropped_image and update encoded_image/encoded_image_size
-            # ZImageControlPatch supports inpaint_image, may have to account for that in the future
+            reencode_options = {"mask": patch.mask}
+            if hasattr(patch, "sigma_range"):
+                reencode_options["sigma_range"] = patch.sigma_range
+            if patch_class == "ZImageControlPatch":
+                reencode_options["inpaint_image"] = patch.inpaint_image
             patch.__init__(
                 patch.model_patch,
                 patch.vae,
                 concatenated_image,
                 patch.strength,
-                inpaint_image=patch.inpaint_image,
-                mask=patch.mask,
+                **reencode_options,
             )
 
         return self

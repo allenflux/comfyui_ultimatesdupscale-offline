@@ -16,7 +16,6 @@ import math
 from typing import Tuple, List
 
 from PIL import Image, ImageFilter, ImageDraw
-import torch
 from tqdm import tqdm
 
 from comfy_extras.nodes_custom_sampler import SamplerCustom
@@ -26,6 +25,7 @@ from nodes import common_ksampler, VAEEncode, VAEDecode, VAEDecodeTiled
 from .modules import shared
 from .repositories import ultimate_upscale as usdu
 from . import usdu_utils
+from ._offline_memory import check_allocation
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.StreamHandler())
@@ -86,6 +86,8 @@ def patch_usdu_upscaler_init():
     def new_init(self, p, image, upscaler_index, save_redraw, save_seams_fix, tile_width, tile_height):
         p.width = round_length(image.width * p.upscale_by)
         p.height = round_length(image.height * p.upscale_by)
+        if min(p.width, p.height) <= 0:
+            raise ValueError("Ultimate SD Upscale scale produces an empty image. Increase the scale.")
         return old_init(self, p, image, upscaler_index, save_redraw, save_seams_fix, tile_width, tile_height)
 
     usdu.USDUpscaler.__init__ = new_init
@@ -125,8 +127,11 @@ def patch_usdu_upscale_method():
     def new_upscale(self):
         old_upscale(self)
         # Keep shared.batch consistent with the upscaling width/height for subsequent processing.
+        size = self.p.width, self.p.height
+        check_allocation((len(shared.batch) - 1) * usdu_utils.pil_bytes(size),
+                         "cpu", "Ultimate SD Upscale resize remaining batch")
         shared.batch = [self.image] + [
-            img.resize((self.p.width, self.p.height), resample=Image.LANCZOS)
+            usdu_utils.resize_image(img, size, Image.Resampling.LANCZOS, "resize batch image")
             for img in shared.batch[1:]
         ]
 
@@ -172,6 +177,9 @@ def patched_script_run(self, p, _, tile_width, tile_height, mask_blur, padding, 
     init_img = p.init_images[0]
     if init_img is None:
         return usdu.processing.Processed(p, [], seed, "Empty image")
+    if init_img.mode == "RGBA":
+        check_allocation(3 * usdu_utils.pil_bytes(init_img.size),
+                         "cpu", "Ultimate SD Upscale flatten input alpha")
     init_img = usdu.images.flatten(init_img, usdu.shared.opts.img2img_background_color)
 
     # Override size by user choice
@@ -210,7 +218,9 @@ def _prepare_tile_for_batch(calc_rectangle_fn, current_image: Image.Image, tx: i
     Prepare cropped/resized tile, mask, crop-region and tile-size for encoding.
     Returns: (cropped_tile, initial_tile_size, tile_mask, tile_size)
     """
-    tile_mask = Image.new("L", (current_image.width, current_image.height), "black")
+    mask_bytes = usdu_utils.pil_bytes(current_image.size, "L")
+    check_allocation(mask_bytes, "cpu", "Ultimate SD Upscale allocate batch tile mask")
+    tile_mask = Image.new("L", current_image.size, "black")
     tile_draw = ImageDraw.Draw(tile_mask)
     tile_draw.rectangle(calc_rectangle_fn(tx, ty), fill="white")
 
@@ -240,12 +250,16 @@ def _prepare_tile_for_batch(calc_rectangle_fn, current_image: Image.Image, tx: i
 
     # Optional blur
     if getattr(p, "mask_blur", 0) > 0:
+        check_allocation(2 * mask_bytes, "cpu", "Ultimate SD Upscale blur batch tile mask")
         tile_mask = tile_mask.filter(ImageFilter.GaussianBlur(p.mask_blur))
 
+    left, top, right, bottom = crop_region
+    check_allocation(usdu_utils.pil_bytes((right - left, bottom - top), current_image.mode),
+                     "cpu", "Ultimate SD Upscale crop batch tile")
     cropped_tile = current_image.crop(crop_region)
     initial_tile_size = cropped_tile.size
     if cropped_tile.size != tile_size:
-        cropped_tile = cropped_tile.resize(tile_size, Image.Resampling.LANCZOS)
+        cropped_tile = usdu_utils.resize_image(cropped_tile, tile_size, Image.Resampling.LANCZOS, "resize batch tile")
 
     return cropped_tile, initial_tile_size, tile_mask, crop_region, tile_size
 
@@ -269,6 +283,8 @@ def _process_batch_tiles(p,
     batch_crop_regions = []
     batch_tile_sizes = []
 
+    mask_bytes = sum(usdu_utils.pil_bytes(image.size, "L") for image in images)
+    check_allocation(len(tiles_coords) * mask_bytes, "cpu", "Ultimate SD Upscale retain batch tile masks")
     for image in images:
         for tx, ty in tiles_coords:
             cropped_tile, initial_tile_size, tile_mask, crop_region, tile_size = _prepare_tile_for_batch(calc_rectangle_fn, image, tx, ty, p)
@@ -278,8 +294,9 @@ def _process_batch_tiles(p,
             batch_tile_sizes.append(tile_size)
 
     # Encode tiles -> latent
-    batched_tensors = torch.cat([usdu_utils.pil_to_tensor(tile) for tile, _ in batch_tiles], dim=0)
+    batched_tensors = usdu_utils.pil_tensor_batch([tile for tile, _ in batch_tiles], "assemble batched VAE input")
     (latent,) = vae_encoder.encode(p.vae, batched_tensors)
+    del batched_tensors
 
     # Condition from first tile (assume same)
     first_tile_size = batch_tile_sizes[0]
@@ -313,8 +330,11 @@ def _process_batch_tiles(p,
             tile_mask = batch_masks[idx]
 
             if tile_sampled.size != initial_tile_size:
-                tile_sampled = tile_sampled.resize(initial_tile_size, Image.Resampling.LANCZOS)
+                tile_sampled = usdu_utils.resize_image(tile_sampled, initial_tile_size, Image.Resampling.LANCZOS,
+                                                       "resize batched decoded tile")
 
+            check_allocation(4 * usdu_utils.pil_bytes(result_img.size),
+                             "cpu", "Ultimate SD Upscale composite batched tile")
             image_tile_only = Image.new('RGBA', result_img.size)
             image_tile_only.paste(tile_sampled, crop_region[:2])
 

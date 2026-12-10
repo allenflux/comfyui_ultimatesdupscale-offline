@@ -4,7 +4,7 @@ This bundle is based on comfyui_ultimatesdupscale 1.7.2 by the original publishe
 
 The original Comfy Registry archive was `comfyui_ultimatesdupscale-1.7.2.zip` with SHA-256 `da26f141f1c6632176036778a0df81017e6be19525bc3345ab78a700b372192e`.
 
-The private Registry ID is `comfyui_ultimatesdupscale-offline` and the publisher is `thirdparty`. The original version and repository are retained. The manifest declares an empty dependency list because all Python runtime imports are provided by ComfyUI, Python, or the bundled source. The upstream license is preserved in [LICENSE](LICENSE).
+The private Registry ID is `comfyui_ultimatesdupscale-offline` and the publisher is `thirdparty`. The repository link points to the original project. The manifest declares an empty dependency list because all Python runtime imports are provided by ComfyUI, Python, or the bundled source. The upstream license is preserved in [LICENSE](LICENSE).
 
 The original Ultimate Upscale script and its license are included under `repositories/ultimate_sd_upscale/`. This supplied copy is used on startup.
 
@@ -22,9 +22,26 @@ Exact upstream Git commit: [c164c303c099b9b5d117d15f438604377432e8d2](https://gi
 
 Private package modifications made on 2026-12-10. The ZIP carries the corresponding runtime source and both upstream GPL licenses.
 
-## Offline acceptance
+## Offline acceptance for 1.7.2
 
 - Platform: Linux x86_64 (Ubuntu 24.04), 3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0] 2.14.1+cpu glibc 2.39.
 - Manager 4.6 and comfy-cli 1.29.0 rejected an incorrect ZIP digest and installed the validated artifact without pip, uv or node install hooks. The tool and application Python distributions were unchanged.
 - ComfyUI registered the expected node IDs with external networking disabled.
+- Representative workflow passed: model-free Lanczos image upscale.
+
+## Private revision 1.7.3
+
+Based on the published private 1.7.2 ZIP with SHA-256 `50904322adc4535c631471e9c2a80a80a0bced35e95d4e556c5a61ecf61cdd60`.
+The node checks memory before creating its Pillow canvases, tile masks, composite images, RGB conversions, VAE input batches, and conditioning tensors. Device checks use the tensor's target processor. ComfyUI manages the VAE, upscaler model, and sampling allocations. The node releases shared image and upscaler references and restores model patch and progress state when processing ends or raises an error.
+
+Maintenance repository: https://github.com/allenflux/comfyui_ultimatesdupscale-offline
+Upstream repository: https://github.com/ssitu/ComfyUI_UltimateSDUpscale
+
+## Memory acceptance
+
+- Workflow checks ran without external network on Linux x86_64, Python 3.12 and PyTorch CPU.
+- The real ComfyUI RAM guard accepted a request at its estimated budget and rejected a request one byte above the injected available RAM, before the guarded allocation. The next small workflow succeeded in the same service process.
+- Probed guard: Ultimate SD Upscale prepare image batch (16384 bytes).
+- Observed service and container metrics: cgroup_limit=2621440000 bytes, cgroup_peak=528748544 bytes, VmHWM:	  559748 kB, oom_kill_delta=0.
+- CUDA budget refusal and CUDA OOM recovery were tested by injection. Physical CUDA peak memory and model-dependent inference were outside this test.
 - Representative workflow passed: model-free Lanczos image upscale.

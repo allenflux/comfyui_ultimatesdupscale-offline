@@ -1,13 +1,19 @@
-# Modified 2026-12-10 for the private ComfyUI package: package-relative imports only.
+# Modified 2026-12-10 for the private ComfyUI package: package-relative imports and memory checks.
 import math
 from .... import gradio as gr
 from PIL import Image, ImageDraw, ImageOps
 from ....modules import processing, shared, images, devices, scripts
 from ....modules.processing import Processed, StableDiffusionProcessing
 from ....modules.shared import opts, state
+from ...._offline_memory import check_allocation
+from ....usdu_utils import pil_bytes, resize_image
 from enum import Enum
 
 elem_id_prefix = "ultimateupscale"
+
+def new_mask(size):
+    check_allocation(pil_bytes(size, "L"), "cpu", "Ultimate SD Upscale allocate redraw or seam mask")
+    return Image.new("L", size, "black")
 
 class USDUMode(Enum):
     LINEAR = 0
@@ -73,7 +79,8 @@ class USDUpscaler():
         print(f"Scale factor: {self.scale_factor}")
         # Check upscaler is not empty
         if self.upscaler.name == "None":
-            self.image = self.image.resize((self.p.width, self.p.height), resample=Image.LANCZOS)
+            self.image = resize_image(self.image, (self.p.width, self.p.height), Image.Resampling.LANCZOS,
+                                      "resize final upscale canvas")
             return
         # Get list with scale factors
         self.get_factors()
@@ -82,7 +89,8 @@ class USDUpscaler():
             print(f"Upscaling iteration {index+1} with scale factor {value}")
             self.image = self.upscaler.scaler.upscale(self.image, value, self.upscaler.data_path)
         # Resize image to set values
-        self.image = self.image.resize((self.p.width, self.p.height), resample=Image.LANCZOS)
+        self.image = resize_image(self.image, (self.p.width, self.p.height), Image.Resampling.LANCZOS,
+                                  "resize final upscale canvas")
 
     def setup_redraw(self, redraw_mode, padding, mask_blur):
         self.redraw.mode = USDUMode(redraw_mode)
@@ -156,7 +164,7 @@ class USDURedraw():
         p.inpaint_full_res_padding = self.padding
         p.width = math.ceil((self.tile_width+self.padding) / 64) * 64
         p.height = math.ceil((self.tile_height+self.padding) / 64) * 64
-        mask = Image.new("L", (width, height), "black")
+        mask = new_mask((width, height))
         draw = ImageDraw.Draw(mask)
         return mask, draw
 
@@ -259,17 +267,17 @@ class USDUSeamsFix():
         processed = None
 
         gradient = Image.linear_gradient("L")
-        row_gradient = Image.new("L", (self.tile_width, self.tile_height), "black")
-        row_gradient.paste(gradient.resize(
-            (self.tile_width, self.tile_height//2), resample=Image.BICUBIC), (0, 0))
-        row_gradient.paste(gradient.rotate(180).resize(
-                (self.tile_width, self.tile_height//2), resample=Image.BICUBIC),
+        row_gradient = new_mask((self.tile_width, self.tile_height))
+        row_gradient.paste(resize_image(gradient, (self.tile_width, self.tile_height//2), Image.Resampling.BICUBIC,
+                                        "resize half tile mask"), (0, 0))
+        row_gradient.paste(resize_image(gradient.rotate(180), (self.tile_width, self.tile_height//2),
+                                        Image.Resampling.BICUBIC, "resize half tile mask"),
                 (0, self.tile_height//2))
-        col_gradient = Image.new("L", (self.tile_width, self.tile_height), "black")
-        col_gradient.paste(gradient.rotate(90).resize(
-            (self.tile_width//2, self.tile_height), resample=Image.BICUBIC), (0, 0))
-        col_gradient.paste(gradient.rotate(270).resize(
-            (self.tile_width//2, self.tile_height), resample=Image.BICUBIC), (self.tile_width//2, 0))
+        col_gradient = new_mask((self.tile_width, self.tile_height))
+        col_gradient.paste(resize_image(gradient.rotate(90), (self.tile_width//2, self.tile_height),
+                                        Image.Resampling.BICUBIC, "resize half tile mask"), (0, 0))
+        col_gradient.paste(resize_image(gradient.rotate(270), (self.tile_width//2, self.tile_height),
+                                        Image.Resampling.BICUBIC, "resize half tile mask"), (self.tile_width//2, 0))
 
         p.denoising_strength = self.denoise
         p.mask_blur = self.mask_blur
@@ -282,7 +290,7 @@ class USDUSeamsFix():
                 p.height = self.tile_height
                 p.inpaint_full_res = True
                 p.inpaint_full_res_padding = self.padding
-                mask = Image.new("L", (image.width, image.height), "black")
+                mask = new_mask(image.size)
                 mask.paste(row_gradient, (xi*self.tile_width, yi*self.tile_height + self.tile_height//2))
 
                 p.init_images = [image]
@@ -299,7 +307,7 @@ class USDUSeamsFix():
                 p.height = self.tile_height
                 p.inpaint_full_res = True
                 p.inpaint_full_res_padding = self.padding
-                mask = Image.new("L", (image.width, image.height), "black")
+                mask = new_mask(image.size)
                 mask.paste(col_gradient, (xi*self.tile_width+self.tile_width//2, yi*self.tile_height))
 
                 p.init_images = [image]
@@ -319,8 +327,9 @@ class USDUSeamsFix():
         fixed_image = self.half_tile_process(p, image, rows, cols)
         processed = None
         self.init_draw(p)
-        gradient = Image.radial_gradient("L").resize(
-            (self.tile_width, self.tile_height), resample=Image.BICUBIC)
+        gradient = resize_image(Image.radial_gradient("L"), (self.tile_width, self.tile_height),
+                                Image.Resampling.BICUBIC, "resize intersection mask")
+        check_allocation(pil_bytes(gradient.size, "L"), "cpu", "Ultimate SD Upscale invert intersection mask")
         gradient = ImageOps.invert(gradient)
         p.denoising_strength = self.denoise
         #p.mask_blur = 0
@@ -334,7 +343,7 @@ class USDUSeamsFix():
                 p.height = self.tile_height
                 p.inpaint_full_res = True
                 p.inpaint_full_res_padding = 0
-                mask = Image.new("L", (fixed_image.width, fixed_image.height), "black")
+                mask = new_mask(fixed_image.size)
                 mask.paste(gradient, (xi*self.tile_width + self.tile_width//2,
                                       yi*self.tile_height + self.tile_height//2))
 
@@ -364,8 +373,10 @@ class USDUSeamsFix():
         mirror_gradient.paste(gradient.resize((256, 128), resample=Image.BICUBIC), (0, 0))
         mirror_gradient.paste(gradient.rotate(180).resize((256, 128), resample=Image.BICUBIC), (0, 128))
 
-        row_gradient = mirror_gradient.resize((image.width, self.width), resample=Image.BICUBIC)
-        col_gradient = mirror_gradient.rotate(90).resize((self.width, image.height), resample=Image.BICUBIC)
+        row_gradient = resize_image(mirror_gradient, (image.width, self.width),
+                                    Image.Resampling.BICUBIC, "resize seam row mask")
+        col_gradient = resize_image(mirror_gradient.rotate(90), (self.width, image.height),
+                                    Image.Resampling.BICUBIC, "resize seam column mask")
 
         for xi in range(1, rows):
             if state.interrupted:
@@ -374,7 +385,7 @@ class USDUSeamsFix():
             p.height = image.height
             p.inpaint_full_res = True
             p.inpaint_full_res_padding = self.padding
-            mask = Image.new("L", (image.width, image.height), "black")
+            mask = new_mask(image.size)
             mask.paste(col_gradient, (xi * self.tile_width - self.width // 2, 0))
 
             p.init_images = [image]
@@ -389,7 +400,7 @@ class USDUSeamsFix():
             p.height = self.width + self.padding * 2
             p.inpaint_full_res = True
             p.inpaint_full_res_padding = self.padding
-            mask = Image.new("L", (image.width, image.height), "black")
+            mask = new_mask(image.size)
             mask.paste(row_gradient, (0, yi * self.tile_height - self.width // 2))
 
             p.init_images = [image]

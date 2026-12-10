@@ -1,9 +1,10 @@
 import numpy as np
 from PIL import Image, ImageFilter
 import torch
-import torch.nn.functional as F
 from torchvision.transforms import GaussianBlur
 import math
+
+from ._offline_memory import check_allocation, tensor_bytes
 
 if (not hasattr(Image, 'Resampling')):  # For older versions of Pillow
     Image.Resampling = Image
@@ -11,17 +12,60 @@ if (not hasattr(Image, 'Resampling')):  # For older versions of Pillow
 BLUR_KERNEL_SIZE = 15
 
 
+def pil_bytes(size, mode="RGB"):
+    width, height = size
+    # Pillow stores RGB and RGBA in four-byte pixels.
+    return width * height * (1 if mode in ("1", "L", "P") else 4)
+
+
+def resize_image(image, size, resample, operation="resize image"):
+    width, height = size
+    if width < 1 or height < 1:
+        raise ValueError("Ultimate SD Upscale resize requires positive dimensions.")
+    output_bytes = pil_bytes(size, image.mode)
+    horizontal_bytes = pil_bytes((width, image.height), image.mode)
+    # Pillow's separable filter retains an intermediate and per-axis weights.
+    filter_bytes = 64 * (width + height + image.width + image.height)
+    check_allocation(output_bytes + horizontal_bytes + filter_bytes, "cpu", f"Ultimate SD Upscale {operation}")
+    return image.resize(size, resample=resample)
+
+
+def pil_tensor_bytes(image):
+    return image.width * image.height * len(image.getbands()) * torch.float32.itemsize
+
+
+def guarded_cat(tensors, operation):
+    check_allocation(sum(tensor_bytes(t) for t in tensors), tensors[0].device, f"Ultimate SD Upscale {operation}")
+    return torch.cat(tensors, dim=0)
+
+
+def pil_tensor_batch(images, operation):
+    # Tensor inputs still exist when torch.cat creates the batch output.
+    total_bytes = sum(pil_tensor_bytes(image) for image in images)
+    check_allocation(2 * total_bytes, "cpu", f"Ultimate SD Upscale {operation}")
+    return guarded_cat([pil_to_tensor(image) for image in images], operation)
+
+
 def tensor_to_pil(img_tensor, batch_index=0):
     # Takes a batch of images in the form of a tensor of shape [batch_size, height, width, channels]
     # and returns an RGB PIL Image. Assumes channels=3
-    safe_tensor = torch.nan_to_num(img_tensor[batch_index])
+    frame = img_tensor[batch_index]
+    frame_bytes = tensor_bytes(frame)
+    pixels = frame.shape[0] * frame.shape[1]
+    if frame.device.type != "cpu":
+        check_allocation(frame_bytes, frame.device, "Ultimate SD Upscale normalize tensor image")
+    # Normalization or host transfer, float scaling, the uint8 cast and PIL.
+    check_allocation(2 * frame_bytes + frame.numel() + 4 * pixels, "cpu", "Ultimate SD Upscale convert tensor image to Pillow")
+    safe_tensor = torch.nan_to_num(frame)
     return Image.fromarray((255 * safe_tensor.cpu().numpy()).astype(np.uint8))
 
 
 def pil_to_tensor(image):
     # Takes a PIL image and returns a tensor of shape [1, height, width, channels]
-    image = np.array(image).astype(np.float32) / 255.0
-    image = torch.from_numpy(image).unsqueeze(0)
+    check_allocation(pil_bytes(image.size, image.mode) + pil_tensor_bytes(image), "cpu", "Ultimate SD Upscale convert Pillow image to tensor")
+    pixels = np.array(image).astype(np.float32)
+    pixels /= 255.0
+    image = torch.from_numpy(pixels).unsqueeze(0)
     if len(image.shape) == 3:  # If the image is grayscale, add a channel dimension
         image = image.unsqueeze(-1)
     return image
@@ -41,10 +85,13 @@ def crop_tensor(tensor, region):
     return tensor[:, y1:y2, x1:x2, :]
 
 
-def resize_tensor(tensor, size, mode="nearest-exact"):
+def resize_tensor(tensor, size, mode="nearest-exact", **kwargs):
     # Takes a tensor of shape [B, C, H, W] and resizes
     # it to a shape of [B, C, size[0], size[1]] using the given mode
-    return torch.nn.functional.interpolate(tensor, size=size, mode=mode)
+    output_bytes = math.prod(tensor.shape[:-2]) * math.prod(size) * tensor.element_size()
+    contiguous_bytes = 0 if tensor.is_contiguous() else tensor_bytes(tensor)
+    check_allocation(output_bytes + contiguous_bytes, tensor.device, "Ultimate SD Upscale resize conditioning tensor")
+    return torch.nn.functional.interpolate(tensor, size=size, mode=mode, **kwargs)
 
 
 def get_crop_region(mask, pad=0):
@@ -179,12 +226,17 @@ def pad_image2(image, left_pad, right_pad, top_pad, bottom_pad, fill=False, blur
     :param blur: Whether to blur the padded edges
     :return: A PIL image with size (image.width + left_pad + right_pad, image.height + top_pad + bottom_pad)
     '''
+    new_width = image.width + left_pad + right_pad
+    new_height = image.height + top_pad + bottom_pad
+    canvas_bytes = pil_bytes((new_width, new_height), image.mode)
+    edge_bytes = pil_bytes((2 * (image.width + image.height), 1), image.mode)
+    # The canvas retains a resized border strip or a Gaussian blur buffer.
+    workspace_bytes = 2 * canvas_bytes if fill and blur else canvas_bytes if fill else 0
+    check_allocation(canvas_bytes + edge_bytes + workspace_bytes, "cpu", "Ultimate SD Upscale pad conditioning image")
     left_edge = image.crop((0, 1, 1, image.height - 1))
     right_edge = image.crop((image.width - 1, 1, image.width, image.height - 1))
     top_edge = image.crop((1, 0, image.width - 1, 1))
     bottom_edge = image.crop((1, image.height - 1, image.width - 1, image.height))
-    new_width = image.width + left_pad + right_pad
-    new_height = image.height + top_pad + bottom_pad
     padded_image = Image.new(image.mode, (new_width, new_height))
     padded_image.paste(image, (left_pad, top_pad))
     if fill:
@@ -222,6 +274,10 @@ def pad_tensor(tensor, left_pad, right_pad, top_pad, bottom_pad, fill=False, blu
     new_height = height + v_pad
 
     # Create empty image
+    size_bytes = batch_size * channels * new_height * new_width * tensor.element_size()
+    target = torch.get_default_device()
+    copy_bytes = tensor_bytes(tensor) if tensor.device != target else 0
+    check_allocation(size_bytes + copy_bytes, target, "Ultimate SD Upscale pad conditioning tensor")
     padded = torch.zeros((batch_size, channels, new_height, new_width), dtype=tensor.dtype)
 
     # Copy the original image into the centor of the padded tensor
@@ -258,12 +314,12 @@ def resize_and_pad_image(image, width, height, fill=False, blur=False):
         resize_ratio = height_ratio
     resize_width = round(image.width * resize_ratio)
     resize_height = round(image.height * resize_ratio)
-    resized = image.resize((resize_width, resize_height), resample=Image.Resampling.LANCZOS)
+    resized = resize_image(image, (resize_width, resize_height), Image.Resampling.LANCZOS, "resize conditioning image")
     # Pad the sides of the image to get the image to the desired size that wasn't covered by the resize
     horizontal_pad = (width - resize_width) // 2
     vertical_pad = (height - resize_height) // 2
     result = pad_image2(resized, horizontal_pad, horizontal_pad, vertical_pad, vertical_pad, fill, blur)
-    result = result.resize((width, height), resample=Image.Resampling.LANCZOS)
+    result = resize_image(result, (width, height), Image.Resampling.LANCZOS, "resize padded conditioning image")
     return result, (horizontal_pad, vertical_pad)
 
 
@@ -286,12 +342,12 @@ def resize_and_pad_tensor(tensor, width, height, fill=False, blur=False):
         resize_ratio = height_ratio
     resize_width = round(tensor.shape[3] * resize_ratio)
     resize_height = round(tensor.shape[2] * resize_ratio)
-    resized = F.interpolate(tensor, size=(resize_height, resize_width), mode='nearest-exact')
+    resized = resize_tensor(tensor, (resize_height, resize_width))
     # Pad the sides of the image to get the image to the desired size that wasn't covered by the resize
     horizontal_pad = (width - resize_width) // 2
     vertical_pad = (height - resize_height) // 2
     result = pad_tensor(resized, horizontal_pad, horizontal_pad, vertical_pad, vertical_pad, fill, blur)
-    result = F.interpolate(result, size=(height, width), mode='nearest-exact')
+    result = resize_tensor(result, (height, width))
     return result
 
 
@@ -328,7 +384,7 @@ def crop_controlnet(cond_dict, regions, init_size, canvas_size, tile_size, w_pad
             tiled_hint = crop_tensor(hint.movedim(1, -1), resized_crop).movedim(-1, 1)
             tiled_hint = resize_tensor(tiled_hint, tile_size[::-1])
             tiled_hints.append(tiled_hint)
-        controlnet.cond_hint_original = torch.cat(tiled_hints, dim=0)
+        controlnet.cond_hint_original = guarded_cat(tiled_hints, "join ControlNet hint batch")
         c = c.previous_controlnet
         controlnet.set_previous_controlnet(c.copy() if c is not None else None)
         controlnet = controlnet.previous_controlnet
@@ -470,9 +526,11 @@ def crop_mask(cond_dict, regions, init_size, canvas_size, tile_size, w_pad, h_pa
         mask = tensor_to_pil(mask_tensor, i)  # W x H
 
         # Resize the mask to the canvas size
-        mask = mask.resize(canvas_size, Image.Resampling.BICUBIC)
+        mask = resize_image(mask, canvas_size, Image.Resampling.BICUBIC, "resize conditioning mask canvas")
 
         # Crop the mask to the region
+        region_size = (region[2] - region[0], region[3] - region[1])
+        check_allocation(pil_bytes(region_size, mask.mode), "cpu", "Ultimate SD Upscale crop conditioning mask")
         mask = mask.crop(region)
 
         # Add padding
@@ -480,14 +538,14 @@ def crop_mask(cond_dict, regions, init_size, canvas_size, tile_size, w_pad, h_pa
 
         # Resize the mask to the tile size
         if tile_size != mask.size:
-            mask = mask.resize(tile_size, Image.Resampling.BICUBIC)
+            mask = resize_image(mask, tile_size, Image.Resampling.BICUBIC, "resize conditioning mask tile")
 
         # Convert back to tensor
         mask = pil_to_tensor(mask)  # (1, H, W, 1)
         mask = mask.squeeze(-1)  # (1, H, W)
         masks.append(mask)
 
-    cond_dict["mask"] = torch.cat(masks, dim=0)  # (B, H, W)
+    cond_dict["mask"] = guarded_cat(masks, "join conditioning mask batch")  # (B, H, W)
 
 # Added Flux-Kontext Support crop_reference_latents by TBG ETUR
 def crop_reference_latents(cond_dict, regions, init_size, canvas_size, tile_size, w_pad, h_pad):
@@ -529,10 +587,7 @@ def crop_reference_latents(cond_dict, regions, init_size, canvas_size, tile_size
 
         # 1. Resize to canvas resolution in latent units only if needed
         if t.shape[-2:] != (H_can_lat, W_can_lat):
-            t = F.interpolate(t,
-                              size=(H_can_lat, W_can_lat),
-                              mode="bilinear",
-                              align_corners=False)
+            t = resize_tensor(t, (H_can_lat, W_can_lat), mode="bilinear", align_corners=False)
 
         # 2. Convert pixel crop → latent slice
         w0_lat = int(round(x1_px / k))
@@ -543,10 +598,7 @@ def crop_reference_latents(cond_dict, regions, init_size, canvas_size, tile_size
         cropped = t[:, :, h0_lat:h1_lat, w0_lat:w1_lat]  # view
 
         # 3. Down-sample to latent-tile size
-        cropped = F.interpolate(cropped,
-                                size=(H_tile_lat, W_tile_lat),
-                                mode="bilinear",
-                                align_corners=False)
+        cropped = resize_tensor(cropped, (H_tile_lat, W_tile_lat), mode="bilinear", align_corners=False)
         if has_5d:
             cropped = cropped.unsqueeze(2)
         new_latents.append(cropped)
