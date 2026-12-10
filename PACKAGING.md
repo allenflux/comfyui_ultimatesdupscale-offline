@@ -1,0 +1,30 @@
+# Private Registry packaging
+
+This bundle is based on comfyui_ultimatesdupscale 1.7.2 by the original publisher `ssit`. The upstream repository and source history are available on [GitHub](https://github.com/ssitu/ComfyUI_UltimateSDUpscale).
+
+The original Comfy Registry archive was `comfyui_ultimatesdupscale-1.7.2.zip` with SHA-256 `da26f141f1c6632176036778a0df81017e6be19525bc3345ab78a700b372192e`.
+
+The private Registry ID is `comfyui_ultimatesdupscale-offline` and the publisher is `thirdparty`. The original version and repository are retained. The manifest declares an empty dependency list because all Python runtime imports are provided by ComfyUI, Python, or the bundled source. The upstream license is preserved in [LICENSE](LICENSE).
+
+The original Ultimate Upscale script and its license are included under `repositories/ultimate_sd_upscale/`. This supplied copy is used on startup.
+
+Source artifact: <https://cdn.comfy.org/ssit/comfyui_ultimatesdupscale/1.7.2/node.zip>.
+
+The shipped Python source uses package-relative imports. The startup downloader
+and changes to global Python module paths were removed. The included
+GPL-3.0 Coyote-A Ultimate Upscale source is patched for package-relative
+imports, with its license alongside it. GPU/CPU tensors, PIL, tqdm and
+torchvision are provided by the ComfyUI runtime. Diffusion tiling requires a
+locally available model and VAE. Optional model-based scaling needs a local
+upscaler; the custom-sample node can use the included Lanczos branch.
+
+Exact upstream Git commit: [c164c303c099b9b5d117d15f438604377432e8d2](https://github.com/ssitu/ComfyUI_UltimateSDUpscale/commit/c164c303c099b9b5d117d15f438604377432e8d2). The corresponding vendored Git submodule matches [2322caa480535b1011a1f9c18126d85ea444f146](https://github.com/Coyote-A/ultimate-upscale-for-automatic1111/commit/2322caa480535b1011a1f9c18126d85ea444f146). The official ZIP's files were compared with the Git blobs from both trees.
+
+Private package modifications made on 2026-12-10. The ZIP carries the corresponding runtime source and both upstream GPL licenses.
+
+## Offline acceptance
+
+- Platform: Linux x86_64 (Ubuntu 24.04), 3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0] 2.14.1+cpu glibc 2.39.
+- Manager 4.6 and comfy-cli 1.29.0 rejected an incorrect ZIP digest and installed the validated artifact without pip, uv or node install hooks. The tool and application Python distributions were unchanged.
+- ComfyUI registered the expected node IDs with external networking disabled.
+- Representative workflow passed: model-free Lanczos image upscale.

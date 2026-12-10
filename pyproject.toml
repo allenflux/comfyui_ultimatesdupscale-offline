@@ -1,0 +1,20 @@
+[project]
+name = "comfyui_ultimatesdupscale-offline"
+description = "ComfyUI nodes for the Ultimate Stable Diffusion Upscale script by Coyote-A."
+version = "1.7.2"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/ssitu/ComfyUI_UltimateSDUpscale"
+#  Used by Comfy Registry https://comfyregistry.org
+
+[tool.comfy]
+PublisherId = "thirdparty"
+DisplayName = "ComfyUI_UltimateSDUpscale"
+Icon = ""
+includes = ["/repositories/ultimate_sd_upscale/"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ComfyUI_UltimateSDUpscale"]
