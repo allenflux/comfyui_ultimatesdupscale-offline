@@ -13,17 +13,33 @@ class MemoryBudgetExceeded(RuntimeError):
     """The additional working set does not fit the device budget."""
 
 
+def check_cpu_allocation(required_bytes, device, operation):
+    check = getattr(memory_management, "check_cpu_allocation", None)
+    if check is not None:
+        check(required_bytes, device, operation)
+        return
+
+    available = max(0, int(model_management.get_free_memory(device)))
+    budget = available - available // 10
+    if required_bytes > budget:
+        raise MemoryBudgetExceeded(
+            f"{operation} needs {required_bytes / 2**20:.1f} MiB of additional RAM, "
+            f"but the available budget is {budget / 2**20:.1f} MiB. "
+            "Reduce the dimensions or batch size and try again."
+        )
+
+
 def check_allocation(required_bytes, device, operation):
     if required_bytes <= 0:
         return
     target = torch.get_default_device() if device is None else torch.device(device)
     if target.type == "cpu":
-        memory_management.check_cpu_allocation(required_bytes, target, operation)
+        check_cpu_allocation(required_bytes, target, operation)
         return
     if target.type == "meta":
         return
     if target.type == "mps":
-        memory_management.check_cpu_allocation(required_bytes, torch.device("cpu"), operation)
+        check_cpu_allocation(required_bytes, torch.device("cpu"), operation)
         if not hasattr(torch.mps, "recommended_max_memory"):
             return
         available = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()

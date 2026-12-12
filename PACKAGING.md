@@ -49,3 +49,7 @@ Upstream repository: https://github.com/ssitu/ComfyUI_UltimateSDUpscale
 ## Schema verification 1.7.4
 
 The `comfy-nodes.json` records all 3 node IDs and their schemas as observed in the cached `comfyui:0.46.0-5090-test` Linux x86_64 image in CPU mode with no external networking and a 2.5 GiB memory limit. This revision adds the manifest.
+
+## CPU guard compatibility 1.7.5
+
+The package uses ComfyUI’s allocation preflight when available. If the ComfyUI version only exposes available memory, the CPU preflight uses `model_management.get_free_memory(cpu)` and keeps a 10% margin. The cached target image reports available memory within the container’s cgroup limit.
