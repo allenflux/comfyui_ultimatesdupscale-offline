@@ -45,3 +45,7 @@ Upstream repository: https://github.com/ssitu/ComfyUI_UltimateSDUpscale
 - Observed service and container metrics: cgroup_limit=2621440000 bytes, cgroup_peak=528748544 bytes, VmHWM:	  559748 kB, oom_kill_delta=0.
 - CUDA budget refusal and CUDA OOM recovery were tested by injection. Physical CUDA peak memory and model-dependent inference were outside this test.
 - Representative workflow passed: model-free Lanczos image upscale.
+
+## Schema verification 1.7.4
+
+The `comfy-nodes.json` records all 3 node IDs and their schemas as observed in the cached `comfyui:0.46.0-5090-test` Linux x86_64 image in CPU mode with no external networking and a 2.5 GiB memory limit. This revision adds the manifest.

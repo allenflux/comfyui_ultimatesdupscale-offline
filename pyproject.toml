@@ -1,7 +1,7 @@
 [project]
 name = "comfyui_ultimatesdupscale-offline"
 description = "ComfyUI nodes for the Ultimate Stable Diffusion Upscale script by Coyote-A."
-version = "1.7.3"
+version = "1.7.4"
 license = { file = "LICENSE" }
 dependencies = []
 
