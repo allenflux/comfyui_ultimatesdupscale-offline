@@ -1,25 +1,20 @@
-# ComfyUI UltimateSDUpscale
+<h1 align="center"><img width="100%" src="docs-cn/art/header.svg" alt="Ultimate SD Upscale · 分块重绘放大后的图像并修整接缝"></h1>
+
+<p align="center"><a href="#catalog"><img src="docs-cn/art/catalog.svg" alt="节点索引" width="144"></a>　<a href="#install"><img src="docs-cn/art/setup.svg" alt="安装指南" width="144"></a></p>
 
 先放大图像，再将画面分块重绘并处理接缝。已经达到目标尺寸时，可用 UltimateSDUpscaleNoUpscale 直接细化现有画面，也可接入自定义采样流程。
 
-[节点索引](#catalog)　·　[打包说明](PACKAGING.md)　·　[许可协议](LICENSE)　·　[原版说明](#original)
-
 ## 使用示例
 
-```mermaid
-flowchart LR
-    A["选择原图和放大模型"] --> B["设定放大倍率"] --> C["按图块重绘细节"] --> D["放大检查拼接边缘"]
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style B fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style C fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style D fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![选择原图和放大模型 → 设定放大倍率 → 按图块重绘细节 → 放大检查拼接边缘](docs-cn/art/workflow.svg)
+
+<a name="install"></a>
 
 ## 安装与定位
 
 接口参考版本 **1.7.5**　·　**3** 个节点　·　部署基线 **Linux x86_64 / Python 3.12 / ComfyUI 0.48.1**
 
-在已配置对应 Registry 的 ComfyUI 环境中，使用以下命令安装指定版本。`--no-deps` 会跳过依赖安装，运行时使用镜像和包内提供的依赖。
+配置好对应的 Registry 后，执行以下命令。`--no-deps` 会跳过依赖安装，运行时使用镜像和包内提供的依赖。
 
 ```bash
 comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-deps --exit-on-fail
@@ -31,7 +26,7 @@ comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-dep
 
 ## 节点索引
 
-点击节点名查看接线图。蓝色表示必填项，橙色表示可选项，绿色表示输出。`COMBO` 表示下拉选择。端口较多时，图中每组展示前四项，完整顺序见图下方的表格。
+点击节点名查看接线图。实线表示必填输入或输出，虚线表示可选输入。`COMBO` 表示下拉选择。端口较多时，图中每组展示前四项，完整顺序见图下方的表格。
 
 | 节点接线图 | 工作流 class_type | 必填 / 可选 | 输出类型 |
 |:---|:---|---:|:---|
@@ -45,15 +40,7 @@ comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-dep
 
 工作流标识 `UltimateSDUpscale`　·　菜单 `image/upscaling`
 
-```mermaid
-flowchart LR
-    N["Ultimate SD Upscale"]
-    A["batch_size · INT<br/>cfg · FLOAT<br/>denoise · FLOAT<br/>force_uniform_tiles · BOOLEAN<br/>另有 22 项"] -->|必填| N
-    N -->|输出| Z["IMAGE"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![Ultimate SD Upscale · 接线图](docs-cn/art/node-001.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -91,17 +78,7 @@ flowchart LR
 
 工作流标识 `UltimateSDUpscaleCustomSample`　·　菜单 `image/upscaling`
 
-```mermaid
-flowchart LR
-    N["Ultimate SD Upscale (Custom Sample)"]
-    A["batch_size · INT<br/>cfg · FLOAT<br/>denoise · FLOAT<br/>force_uniform_tiles · BOOLEAN<br/>另有 21 项"] -->|必填| N
-    B["custom_sampler · SAMPLER<br/>custom_sigmas · SIGMAS<br/>upscale_model · UPSCALE_MODEL"] -->|可选| N
-    N -->|输出| Z["IMAGE"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style B fill:#fef3c7,stroke:#d97706,color:#78350f
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![Ultimate SD Upscale (Custom Sample) · 接线图](docs-cn/art/node-002.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -141,15 +118,7 @@ flowchart LR
 
 工作流标识 `UltimateSDUpscaleNoUpscale`　·　菜单 `image/upscaling`
 
-```mermaid
-flowchart LR
-    N["Ultimate SD Upscale (No Upscale)"]
-    A["batch_size · INT<br/>cfg · FLOAT<br/>denoise · FLOAT<br/>force_uniform_tiles · BOOLEAN<br/>另有 20 项"] -->|必填| N
-    N -->|输出| Z["IMAGE"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![Ultimate SD Upscale (No Upscale) · 接线图](docs-cn/art/node-003.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -178,6 +147,10 @@ flowchart LR
 | 必填 | `upscaled_image` | `IMAGE` | 图像批次 |
 | 必填 | `vae` | `VAE` | 图像编解码器 |
 | 输出 1 | `IMAGE` | `IMAGE` | 图像批次 |
+
+## 参考资料
+
+[打包说明](PACKAGING.md)　 / 　[许可协议](LICENSE)　 / 　[原版说明](#original)
 
 <a name="original"></a>
 
