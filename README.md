@@ -1,42 +1,83 @@
-<h1 align="center"><img width="100%" src="docs-cn/art/header.svg" alt="Ultimate SD Upscale · 分块重绘放大后的图像并修整接缝"></h1>
+# Ultimate SD Upscale
 
-<p align="center"><a href="#catalog"><img src="docs-cn/art/catalog.svg" alt="节点索引" width="144"></a>　<a href="#install"><img src="docs-cn/art/setup.svg" alt="安装指南" width="144"></a></p>
+简体中文 · [English](README.en.md)
 
-先放大图像，再将画面分块重绘并处理接缝。已经达到目标尺寸时，可用 UltimateSDUpscaleNoUpscale 直接细化现有画面，也可接入自定义采样流程。
+## 简介
 
-## 使用示例
+先放大图像，再将画面分块重绘并处理接缝。
 
-![选择原图和放大模型 → 设定放大倍率 → 按图块重绘细节 → 放大检查拼接边缘](docs-cn/art/workflow.svg)
+**主要功能**
+
+- 支持先放大再分块重绘，也可按原尺寸重绘
+- 分别调节接缝修复的宽度、降噪强度和蒙版模糊程度
+- 可接入自定义采样器
+
+<details>
+<summary>常用参数的可选值</summary>
+
+- [Ultimate SD Upscale](#node-1) · `mode_type`  
+  `Linear` · `Chess` · `None`
+- [Ultimate SD Upscale](#node-1) · `scheduler`  
+  `simple` · `sgm_uniform` · `karras` · `exponential` · `ddim_uniform` · `beta` · `normal` · `linear_quadratic` · `kl_optimal`
+- [Ultimate SD Upscale](#node-1) · `seam_fix_mode`  
+  `None` · `Band Pass` · `Half Tile` · `Half Tile + Intersections`
+
+</details>
+
+<a name="catalog"></a>
+
+[查看全部 3 个节点及接线图](#ports)
+
+## 示例
+
+<details>
+<summary>分块放大并修复接缝</summary>
+
+相关节点　[Ultimate SD Upscale](#node-1)
+
+![分块放大并修复接缝](docs-cn/art/workflow.svg)
+
+![Ultimate SD Upscale 接线图](docs-cn/art/node-001.svg)
+
+</details>
+
+<details>
+<summary>将白狮特写分块放大两倍</summary>
+
+![将白狮特写分块放大两倍](example_workflows/basic-usdu.jpg)
+
+</details>
+
+## ComfyUI 工作流
+
+在画布上添加 [Ultimate SD Upscale](#node-1)。
+
+先放大图像，再按图块重绘纹理并融合接缝。如果原图已达到目标尺寸，可以直接细化各图块，重点检查接缝处的纹理是否自然。
+
+[将白狮特写分块放大两倍 · JSON](example_workflows/basic-usdu.json)
 
 <a name="install"></a>
 
-## 安装与定位
+## 安装
 
-接口参考版本 **1.7.5**　·　**3** 个节点　·　部署基线 **Linux x86_64 / Python 3.12 / ComfyUI 0.48.1**
-
-配置好对应的 Registry 后，执行以下命令。`--no-deps` 会跳过依赖安装，运行时使用镜像和包内提供的依赖。
+先安装 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 和 `comfy-cli`，将 CLI 指向提供此版本的 Registry。
 
 ```bash
 comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-deps --exit-on-fail
 ```
 
-重启 ComfyUI 后，在画布上双击并搜索 **Ultimate SD Upscale**。导入 API 工作流时，用下表中的 `class_type` 核对节点标识。
+`--no-deps` 会跳过依赖安装，运行时使用镜像和包中已有的依赖。重启 ComfyUI 后，双击画布搜索 `Ultimate SD Upscale`。
 
-<a name="catalog"></a>
+参考环境为 Linux x86_64、Python 3.12 和 ComfyUI 0.48.1。
 
-## 节点索引
+<a name="ports"></a>
 
-点击节点名查看接线图。实线表示必填输入或输出，虚线表示可选输入。`COMBO` 表示下拉选择。端口较多时，图中每组展示前四项，完整顺序见图下方的表格。
-
-| 节点接线图 | 工作流 class_type | 必填 / 可选 | 输出类型 |
-|:---|:---|---:|:---|
-| [Ultimate SD Upscale](#node-1) | `UltimateSDUpscale` | 26 / 0 | `IMAGE` |
-| [Ultimate SD Upscale (Custom Sample)](#node-2) | `UltimateSDUpscaleCustomSample` | 25 / 3 | `IMAGE` |
-| [Ultimate SD Upscale (No Upscale)](#node-3) | `UltimateSDUpscaleNoUpscale` | 24 / 0 | `IMAGE` |
+## 参数与接线图
 
 <a name="node-1"></a>
 
-### Ultimate SD Upscale
+<details>
+<summary>Ultimate SD Upscale</summary>
 
 工作流标识 `UltimateSDUpscale`　·　菜单 `image/upscaling`
 
@@ -72,9 +113,12 @@ comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-dep
 | 必填 | `vae` | `VAE` | 图像编解码器 |
 | 输出 1 | `IMAGE` | `IMAGE` | 图像批次 |
 
+</details>
+
 <a name="node-2"></a>
 
-### Ultimate SD Upscale (Custom Sample)
+<details>
+<summary>Ultimate SD Upscale (Custom Sample)</summary>
 
 工作流标识 `UltimateSDUpscaleCustomSample`　·　菜单 `image/upscaling`
 
@@ -112,9 +156,12 @@ comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-dep
 | 可选 | `upscale_model` | `UPSCALE_MODEL` | — |
 | 输出 1 | `IMAGE` | `IMAGE` | 图像批次 |
 
+</details>
+
 <a name="node-3"></a>
 
-### Ultimate SD Upscale (No Upscale)
+<details>
+<summary>Ultimate SD Upscale (No Upscale)</summary>
 
 工作流标识 `UltimateSDUpscaleNoUpscale`　·　菜单 `image/upscaling`
 
@@ -148,13 +195,13 @@ comfy node install comfyui_ultimatesdupscale-offline@1.7.5 --mode local --no-dep
 | 必填 | `vae` | `VAE` | 图像编解码器 |
 | 输出 1 | `IMAGE` | `IMAGE` | 图像批次 |
 
-## 参考资料
+</details>
 
-[打包说明](PACKAGING.md)　 / 　[许可协议](LICENSE)　 / 　[原版说明](#original)
+---
+
+[打包说明](PACKAGING.md) · [许可协议](LICENSE)
 
 <a name="original"></a>
-
-## 原版说明
 
 <details>
 <summary>展开查看原有文档、来源与版本说明</summary>
